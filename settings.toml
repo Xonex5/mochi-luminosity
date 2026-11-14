@@ -1,0 +1,8 @@
+# Screen gamma: each screen's luminosity and gamma, set apart. Night light
+# applies them, so the nightlight module must be enabled. The levels you pick
+# are kept in ~/.local/state/mochi/gamma.json across restarts.
+[module.gamma]
+# How much `up` and `down` change a screen's luminosity, in percent.
+# step = 5
+# The lowest luminosity a screen can go to, in percent, so it never goes black.
+# min_luminosity = 20

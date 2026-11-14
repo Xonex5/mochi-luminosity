@@ -1,0 +1,71 @@
+# Each screen's luminosity and gamma, set apart. Mochi's night light applies
+# them with its `screen` action, so it needs the nightlight module enabled:
+# the compositor takes each screen's gamma from one program only.
+
+[plugin]
+id = "gamma"
+name = "Screen gamma"
+version = "0.1.0"
+description = "Luminosity and gamma for each screen on its own"
+api = 1
+
+[backend]
+exec = "bin/gamma"
+build = "cargo build --release --target-dir target && install -Dm755 target/release/gamma bin/gamma"
+
+[uses]
+# The levels go to night light, again each time it starts.
+state = ["nightlight"]
+
+[[actions]]
+name = "luminosity"
+description = "Set a screen's luminosity: 80, +10 or -10 percent"
+args = [
+    { name = "level", description = "Percent, absolute or with + or -" },
+    { name = "screen", description = "An output like DP-2, focused (the default) or all", optional = true, source = "output" },
+]
+
+[[actions]]
+name = "gamma"
+description = "Set a screen's gamma: 1.2, +0.1 or -0.1; 1 leaves it as it is"
+args = [
+    { name = "value", description = "From 0.5 to 5, absolute or with + or -" },
+    { name = "screen", description = "An output like DP-2, focused (the default) or all", optional = true, source = "output" },
+]
+
+[[actions]]
+name = "up"
+description = "Raise a screen's luminosity by the step"
+args = [{ name = "screen", description = "An output like DP-2, focused (the default) or all", optional = true, source = "output" }]
+
+[[actions]]
+name = "down"
+description = "Lower a screen's luminosity by the step"
+args = [{ name = "screen", description = "An output like DP-2, focused (the default) or all", optional = true, source = "output" }]
+
+[[actions]]
+name = "reset"
+description = "Put a screen's luminosity and gamma back to normal"
+args = [{ name = "screen", description = "An output like DP-2, focused (the default) or all", optional = true, source = "output" }]
+
+[[actions]]
+name = "status"
+description = "Print each screen's luminosity and gamma"
+
+[[contributions]]
+target = "control-center"
+kind = "card"
+id = "screens"
+view = "Card"
+title = "Screens"
+icon = "contrast"
+order = 12
+options = { span = 2 }
+
+[settings.step]
+min = 1
+max = 50
+
+[settings.min_luminosity]
+min = 5
+max = 90

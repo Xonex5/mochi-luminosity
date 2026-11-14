@@ -1,0 +1,485 @@
+//! Screen gamma: each screen's luminosity and gamma, set apart.
+//!
+//! The plugin keeps the levels, in `$XDG_STATE_HOME/mochi/gamma.json`, and
+//! offers the control center card and the actions. Mochi's night light
+//! applies them, with its `screen` action: the compositor takes one gamma
+//! table a screen from one program, and on Hyprland a second program asking
+//! for a screen's gamma blocks that screen for everyone until Hyprland
+//! restarts. So night light stays the only one that asks, and puts its
+//! warmth and each screen's level in one table.
+//!
+//! Night light forgets the levels when it stops: the plugin sends them all
+//! again each time night light starts.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use mochi_sdk::{CallError, ModuleCommand, ModuleCtx, ModuleEvent, Value, json};
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+
+/// How often changed levels are saved.
+const SAVE_EVERY: Duration = Duration::from_secs(2);
+/// The gamma a screen can take, as night light's `screen` does.
+const GAMMA_MIN: f64 = 0.5;
+const GAMMA_MAX: f64 = 5.0;
+/// Night light's `screen` takes no less luminosity than this, in percent.
+const LUMINOSITY_FLOOR: u32 = 5;
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    /// How much `up` and `down` change the luminosity, in percent.
+    step: u32,
+    /// The lowest luminosity, in percent.
+    min_luminosity: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            step: 5,
+            min_luminosity: 20,
+        }
+    }
+}
+
+/// One screen's levels, as saved.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct Level {
+    /// Percent, from `min_luminosity` to 100.
+    luminosity: u32,
+    gamma: f64,
+}
+
+impl Default for Level {
+    fn default() -> Self {
+        Self {
+            luminosity: 100,
+            gamma: 1.0,
+        }
+    }
+}
+
+impl Level {
+    fn is_normal(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Night light's `screen` arguments after the output.
+    fn args(&self) -> [String; 2] {
+        [
+            format!("{:.2}", f64::from(self.luminosity) / 100.0),
+            format!("{:.2}", self.gamma),
+        ]
+    }
+}
+
+/// Night light, from its published state.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Nightlight {
+    /// It can set the gamma.
+    available: bool,
+    /// The temperature on the screens now, when warm.
+    warmth: Option<u64>,
+    problem: Option<String>,
+    /// Screens whose gamma the compositor refused it.
+    refused: Vec<String>,
+}
+
+impl Nightlight {
+    fn read(state: &Value) -> Self {
+        let current = state["current"].as_u64().unwrap_or(6500);
+        Self {
+            available: state["available"].as_bool().unwrap_or(false),
+            warmth: (current < 6500).then_some(current),
+            problem: state["problem"].as_str().map(str::to_owned),
+            refused: state["refused"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect(),
+        }
+    }
+}
+
+struct Screens {
+    settings: Settings,
+    /// By connector name; only screens that aren't normal.
+    levels: BTreeMap<String, Level>,
+    /// `None` while night light isn't running.
+    nightlight: Option<Nightlight>,
+    /// Why the levels can't be applied, from a failed call.
+    problem: Option<String>,
+    problems: mpsc::UnboundedSender<String>,
+    /// The levels changed since they were saved.
+    dirty: bool,
+}
+
+fn main() -> std::process::ExitCode {
+    mochi_sdk::run(run)
+}
+
+async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
+    let settings: Settings = ctx.settings()?;
+    let (problems, mut reported) = mpsc::unbounded_channel();
+    let mut screens = Screens {
+        levels: load(settings.min_luminosity.max(LUMINOSITY_FLOOR)),
+        settings,
+        nightlight: None,
+        problem: None,
+        problems,
+        dirty: false,
+    };
+    screens.publish(&ctx);
+
+    let mut outputs = ctx.compositor_changes();
+    let mut listed = screen_list(&ctx);
+    let mut save = tokio::time::interval(SAVE_EVERY);
+    loop {
+        tokio::select! {
+            event = ctx.next_event() => match event {
+                None => break,
+                Some(ModuleEvent::Command(command)) => screens.command(&ctx, command),
+                Some(ModuleEvent::State { module, state }) if module == "nightlight" => {
+                    screens.nightlight_changed(&ctx, &state);
+                }
+                Some(_) => {}
+            },
+            Some(problem) = reported.recv() => {
+                eprintln!("{problem}");
+                screens.problem = Some(problem);
+                screens.publish(&ctx);
+            }
+            // Workspaces change far more often than screens.
+            Ok(()) = outputs.changed() => {
+                let now = screen_list(&ctx);
+                if now != listed {
+                    listed = now;
+                    screens.publish(&ctx);
+                }
+            }
+            _ = save.tick() => screens.save(),
+        }
+    }
+    screens.save();
+    Ok(())
+}
+
+impl Screens {
+    fn nightlight_changed(&mut self, ctx: &ModuleCtx, state: &Value) {
+        let now = (!state.is_null()).then(|| Nightlight::read(state));
+        let was_ready = self.nightlight.as_ref().is_some_and(|n| n.available);
+        let ready = now.as_ref().is_some_and(|n| n.available);
+        if now == self.nightlight {
+            return;
+        }
+        self.nightlight = now;
+        // Night light started, or got the gamma back: it has no levels.
+        if ready && !was_ready {
+            self.problem = None;
+            let names: Vec<String> = self.levels.keys().cloned().collect();
+            for name in names {
+                self.send(ctx, &name);
+            }
+        }
+        self.publish(ctx);
+    }
+
+    fn command(&mut self, ctx: &ModuleCtx, command: ModuleCommand) {
+        let action = command.action.clone();
+        let result = match action.as_str() {
+            "luminosity" => {
+                let text = command.args.str("level").unwrap_or_default().to_owned();
+                self.change(ctx, command.args.str("screen"), |level, min, _| {
+                    let value = relative(&text, f64::from(level.luminosity))
+                        .ok_or_else(|| format!("{text:?} isn't a level: give 80, +10 or -10"))?;
+                    level.luminosity = (value.round() as i64).clamp(i64::from(min), 100) as u32;
+                    Ok(())
+                })
+            }
+            "gamma" => {
+                let text = command.args.str("value").unwrap_or_default().to_owned();
+                self.change(ctx, command.args.str("screen"), |level, _, _| {
+                    let value = relative(&text, level.gamma)
+                        .ok_or_else(|| format!("{text:?} isn't a gamma: give 1.2, +0.1 or -0.1"))?;
+                    level.gamma = (value.clamp(GAMMA_MIN, GAMMA_MAX) * 100.0).round() / 100.0;
+                    Ok(())
+                })
+            }
+            "up" | "down" => {
+                let sign: i64 = if action == "up" { 1 } else { -1 };
+                self.change(ctx, command.args.str("screen"), |level, min, step| {
+                    let value = i64::from(level.luminosity) + sign * i64::from(step);
+                    level.luminosity = value.clamp(i64::from(min), 100) as u32;
+                    Ok(())
+                })
+            }
+            "reset" => self.change(ctx, command.args.str("screen"), |level, _, _| {
+                *level = Level::default();
+                Ok(())
+            }),
+            "status" => return command.answer(Ok(self.status(ctx))),
+            other => Err(format!("gamma has no action {other}")),
+        };
+        command.reply(result);
+    }
+
+    /// Changes the screens `target` names with `change`, and sends them to
+    /// night light.
+    fn change(
+        &mut self,
+        ctx: &ModuleCtx,
+        target: Option<&str>,
+        mut change: impl FnMut(&mut Level, u32, u32) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let min = self.settings.min_luminosity.max(LUMINOSITY_FLOOR);
+        let names = self.targets(ctx, target)?;
+        for name in &names {
+            let mut level = self.levels.get(name).copied().unwrap_or_default();
+            change(&mut level, min, self.settings.step)?;
+            if level.is_normal() {
+                self.levels.remove(name);
+            } else {
+                self.levels.insert(name.clone(), level);
+            }
+        }
+        self.dirty = true;
+        for name in &names {
+            self.send(ctx, name);
+        }
+        self.publish(ctx);
+        Ok(())
+    }
+
+    /// Hands one screen's level to night light.
+    fn send(&self, ctx: &ModuleCtx, name: &str) {
+        if !self.nightlight.as_ref().is_some_and(|n| n.available) {
+            // Sent when night light is back.
+            return;
+        }
+        let [luminosity, gamma] = self.levels.get(name).copied().unwrap_or_default().args();
+        let call = ctx.call("nightlight", "screen", &[name, &luminosity, &gamma]);
+        let problems = self.problems.clone();
+        tokio::spawn(async move {
+            let problem = match call.await {
+                Ok(()) => return,
+                Err(CallError::NotEnabled(_)) => {
+                    "Screen gamma needs the nightlight module: add it to `modules`".to_owned()
+                }
+                Err(error) => format!("night light can't set a screen's level: {error}"),
+            };
+            let _ = problems.send(problem);
+        });
+    }
+
+    /// The screens an action's `screen` names: one by its connector,
+    /// `focused`, the default, or `all`.
+    fn targets(&self, ctx: &ModuleCtx, target: Option<&str>) -> Result<Vec<String>, String> {
+        let known = known(ctx);
+        match target.unwrap_or("focused") {
+            "all" => Ok(known.into_iter().collect()),
+            "focused" => ctx
+                .compositor()
+                .focused_output
+                .map(|name| vec![name])
+                .ok_or_else(|| "the compositor doesn't say which screen is focused".to_owned()),
+            name if known.contains(name) => Ok(vec![name.to_owned()]),
+            name => Err(format!(
+                "no screen named {name}; the screens are {}",
+                known.into_iter().collect::<Vec<_>>().join(", ")
+            )),
+        }
+    }
+
+    fn payload(&self, ctx: &ModuleCtx) -> Value {
+        let nightlight = self.nightlight.as_ref();
+        let screens: Vec<Value> = screen_list(ctx)
+            .into_iter()
+            .map(|(name, label)| {
+                let level = self.levels.get(&name).copied().unwrap_or_default();
+                let refused = nightlight.is_some_and(|n| n.refused.contains(&name));
+                json!({
+                    "name": name,
+                    "label": label,
+                    "luminosity": level.luminosity,
+                    "gamma": level.gamma,
+                    "adjusted": !level.is_normal(),
+                    "refused": refused,
+                })
+            })
+            .collect();
+        let problem = self.problem.clone().or_else(|| match nightlight {
+            None => Some("Screen gamma needs the nightlight module".to_owned()),
+            Some(nightlight) => nightlight.problem.clone(),
+        });
+        json!({
+            "available": nightlight.is_some_and(|n| n.available),
+            "problem": problem,
+            "warmth": nightlight.and_then(|n| n.warmth),
+            "min": self.settings.min_luminosity.max(LUMINOSITY_FLOOR),
+            "gamma_min": GAMMA_MIN,
+            "gamma_max": GAMMA_MAX,
+            "screens": screens,
+        })
+    }
+
+    fn publish(&self, ctx: &ModuleCtx) {
+        ctx.publish_state(self.payload(ctx));
+    }
+
+    fn status(&self, ctx: &ModuleCtx) -> String {
+        let mut lines: Vec<String> = known(ctx)
+            .into_iter()
+            .map(|name| {
+                let level = self.levels.get(&name).copied().unwrap_or_default();
+                let refused = self
+                    .nightlight
+                    .as_ref()
+                    .is_some_and(|n| n.refused.contains(&name));
+                let note = if refused {
+                    ", but the compositor refuses its gamma"
+                } else {
+                    ""
+                };
+                format!(
+                    "{name}: luminosity {}%, gamma {:.2}{note}",
+                    level.luminosity, level.gamma
+                )
+            })
+            .collect();
+        if let Some(problem) = self.payload(ctx)["problem"].as_str() {
+            lines.push(problem.to_owned());
+        }
+        lines.join("\n")
+    }
+
+    fn save(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        let path = state_file();
+        let text = serde_json::to_string_pretty(&self.levels).unwrap_or_default();
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, text + "\n"));
+        if let Err(error) = written {
+            eprintln!("cannot save the levels to {}: {error}", path.display());
+        }
+    }
+}
+
+/// The compositor's screens with their descriptions, leaving out Mochi's
+/// own virtual ones, which have no gamma.
+fn screen_list(ctx: &ModuleCtx) -> Vec<(String, String)> {
+    ctx.compositor()
+        .outputs
+        .into_iter()
+        .filter(|output| !output.name.starts_with("MOCHI-"))
+        .map(|output| (output.name, output.description))
+        .collect()
+}
+
+fn known(ctx: &ModuleCtx) -> BTreeSet<String> {
+    screen_list(ctx).into_iter().map(|(name, _)| name).collect()
+}
+
+/// `80` is 80, `+10` and `-10` move `current` by 10. A trailing `%` is fine.
+fn relative(text: &str, current: f64) -> Option<f64> {
+    let text = text.trim().trim_end_matches('%');
+    let (sign, number) = match text.as_bytes().first()? {
+        b'+' => (1.0, &text[1..]),
+        b'-' => (-1.0, &text[1..]),
+        _ => return text.parse::<f64>().ok().filter(|value| value.is_finite()),
+    };
+    let delta: f64 = number.parse().ok().filter(|value: &f64| value.is_finite())?;
+    Some(current + sign * delta)
+}
+
+fn state_file() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
+        });
+    base.join("mochi/gamma.json")
+}
+
+/// The saved levels, kept in range; none when the file is missing or broken.
+fn load(min_luminosity: u32) -> BTreeMap<String, Level> {
+    let path = state_file();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return BTreeMap::new();
+    };
+    let levels: BTreeMap<String, Level> = match serde_json::from_str(&text) {
+        Ok(levels) => levels,
+        Err(error) => {
+            eprintln!("ignoring {}: {error}", path.display());
+            return BTreeMap::new();
+        }
+    };
+    levels
+        .into_iter()
+        .map(|(name, level)| {
+            let level = Level {
+                luminosity: level.luminosity.clamp(min_luminosity, 100),
+                gamma: level.gamma.clamp(GAMMA_MIN, GAMMA_MAX),
+            };
+            (name, level)
+        })
+        .filter(|(_, level)| !level.is_normal())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn levels_are_absolute_or_relative() {
+        assert_eq!(relative("80", 50.0), Some(80.0));
+        assert_eq!(relative("+10", 50.0), Some(60.0));
+        assert_eq!(relative("-10%", 50.0), Some(40.0));
+        assert_eq!(relative("1.2", 1.0), Some(1.2));
+        assert_eq!(relative("+0.1", 1.0), Some(1.1));
+        assert_eq!(relative("bright", 1.0), None);
+        assert_eq!(relative("+", 1.0), None);
+        assert_eq!(relative("", 1.0), None);
+    }
+
+    #[test]
+    fn levels_go_to_night_light_as_fractions() {
+        let level = Level {
+            luminosity: 60,
+            gamma: 1.3,
+        };
+        assert_eq!(level.args(), ["0.60".to_owned(), "1.30".to_owned()]);
+        assert_eq!(
+            Level::default().args(),
+            ["1.00".to_owned(), "1.00".to_owned()]
+        );
+    }
+
+    #[test]
+    fn nightlight_reads_its_state() {
+        let warm = Nightlight::read(&json!({
+            "available": true,
+            "current": 3500,
+            "problem": null,
+        }));
+        assert!(warm.available);
+        assert_eq!(warm.warmth, Some(3500));
+        let off = Nightlight::read(&json!({
+            "available": true,
+            "current": 6500,
+            "refused": ["DP-2"],
+        }));
+        assert_eq!(off.warmth, None);
+        assert_eq!(off.refused, ["DP-2"]);
+    }
+}
