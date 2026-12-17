@@ -50,16 +50,11 @@ Item {
             font.family: Theme.fontFamily
         }
 
-        SliderRow {
+        LuminosityRow {
             width: column.width
-            icon: "light_mode"
-            value: (root.screen?.luminosity ?? 100) / 100
-            reset: 1
-            onMoved: value => Daemon.command("gamma", "luminosity", [`${Math.round(value * 100)}`, root.name])
-            // A double click resets with only a release.
-            onReleased: value => Daemon.command("gamma", "luminosity", [`${Math.round(value * 100)}`, root.name])
-            // Back to its own luminosity.
-            onIconClicked: Daemon.command("gamma", "luminosity", ["100", root.name])
+            luminosity: root.screen?.luminosity ?? 100
+            minimum: root.payload?.min ?? 20
+            onMoved: luminosity => Daemon.command("gamma", "luminosity", [`${luminosity}`, root.name])
         }
 
         GammaRow {
