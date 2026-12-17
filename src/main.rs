@@ -111,9 +111,10 @@ struct Screens {
     levels: BTreeMap<String, Level>,
     /// `None` while night light isn't running.
     nightlight: Option<Nightlight>,
-    /// Why the levels can't be applied, from a failed call.
+    /// Why the levels can't be applied, from the last call to night light.
     problem: Option<String>,
-    problems: mpsc::UnboundedSender<String>,
+    /// Each call's result: a success clears `problem`, a failure sets it.
+    results: mpsc::UnboundedSender<Result<(), String>>,
     /// The levels changed since they were saved.
     dirty: bool,
 }
@@ -124,13 +125,13 @@ fn main() -> std::process::ExitCode {
 
 async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
     let settings: Settings = ctx.settings()?;
-    let (problems, mut reported) = mpsc::unbounded_channel();
+    let (results, mut answered) = mpsc::unbounded_channel();
     let mut screens = Screens {
         levels: load(settings.min_luminosity.max(LUMINOSITY_FLOOR)),
         settings,
         nightlight: None,
         problem: None,
-        problems,
+        results,
         dirty: false,
     };
     screens.publish(&ctx);
@@ -148,11 +149,7 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
                 }
                 Some(_) => {}
             },
-            Some(problem) = reported.recv() => {
-                eprintln!("{problem}");
-                screens.problem = Some(problem);
-                screens.publish(&ctx);
-            }
+            Some(result) = answered.recv() => screens.answered(&ctx, result),
             // Workspaces change far more often than screens.
             Ok(()) = outputs.changed() => {
                 let now = screen_list(&ctx);
@@ -185,6 +182,20 @@ impl Screens {
                 self.send(ctx, &name);
             }
         }
+        self.publish(ctx);
+    }
+
+    /// Night light answered a `screen` call: the problem goes with the
+    /// first success, and is logged once when it changes.
+    fn answered(&mut self, ctx: &ModuleCtx, result: Result<(), String>) {
+        let problem = result.err();
+        if problem == self.problem {
+            return;
+        }
+        if let Some(problem) = &problem {
+            eprintln!("{problem}");
+        }
+        self.problem = problem;
         self.publish(ctx);
     }
 
@@ -262,16 +273,15 @@ impl Screens {
         }
         let [luminosity, gamma] = self.levels.get(name).copied().unwrap_or_default().args();
         let call = ctx.call("nightlight", "screen", &[name, &luminosity, &gamma]);
-        let problems = self.problems.clone();
+        let results = self.results.clone();
         tokio::spawn(async move {
-            let problem = match call.await {
-                Ok(()) => return,
-                Err(CallError::NotEnabled(_)) => {
+            let result = call.await.map_err(|error| match error {
+                CallError::NotEnabled(_) => {
                     "Screen gamma needs the nightlight module: add it to `modules`".to_owned()
                 }
-                Err(error) => format!("night light can't set a screen's level: {error}"),
-            };
-            let _ = problems.send(problem);
+                error => format!("night light can't set a screen's level: {error}"),
+            });
+            let _ = results.send(result);
         });
     }
 
