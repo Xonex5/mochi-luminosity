@@ -10,9 +10,10 @@ name = "gamma"
 path = "src/main.rs"
 
 [dependencies]
-# The SDK at the commit that adds night light's `screen` action, which this
-# plugin calls: run a Mochi built from that commit or later.
-mochi-sdk = { git = "https://github.com/Xonex5/mochi", rev = "ecc9263c1c1f3ff4f44f3aa34191b685cc432814" }
+# The SDK of the Mochi release installed here. Protocol API 1, as every 0.x.
+# Night light's `screen` action, which this plugin calls, isn't in a release
+# yet: see the README.
+mochi-sdk = { git = "https://github.com/DavidutzDev/mochi", tag = "v0.4.8" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
