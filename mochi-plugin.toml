@@ -4,9 +4,10 @@
 
 [plugin]
 id = "gamma"
-name = "Screen gamma"
+name = "Screen luminosity"
 version = "0.1.0"
 description = "Luminosity and gamma for each screen on its own"
+authors = ["Xonex5"]
 api = 1
 
 [backend]
@@ -57,7 +58,7 @@ target = "control-center"
 kind = "card"
 id = "screens"
 view = "Card"
-title = "Screens"
+title = "Screen luminosity"
 icon = "contrast"
 order = 12
 options = { span = 2 }

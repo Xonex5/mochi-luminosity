@@ -1,4 +1,4 @@
-# Screen gamma: each screen's luminosity and gamma, set apart. Night light
+# Screen luminosity: each screen's luminosity and gamma, set apart. Night light
 # applies them, so the nightlight module must be enabled. The levels you pick
 # are kept in ~/.local/state/mochi/gamma.json across restarts.
 [module.gamma]

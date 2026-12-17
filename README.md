@@ -1,4 +1,4 @@
-# Mochi luminosity
+# Screen luminosity
 
 Luminosity and gamma for each screen on its own, for [Mochi](https://github.com/Xonex5/mochi).
 
@@ -6,8 +6,8 @@ Created by [Xonex5](https://github.com/Xonex5).
 
 ## Features
 
-- A Screens card in the control center: pick a screen, then drag its luminosity and gamma. A double click on a slider, or a click on its icon, puts it back to normal.
-- Luminosity from 20 to 100% and gamma from 0.5 to 5, set for one screen without touching the others.
+- A Screen luminosity card in the control center: pick a screen, then drag its luminosity and gamma. A double click on a slider, or a click on its icon, puts it back to normal.
+- Luminosity from `min_luminosity` (20% by default, settable from 5 to 90%) to 100%, and gamma from 0.5 to 5, set for one screen without touching the others.
 - The levels are kept in `~/.local/state/mochi/gamma.json` and come back after a restart.
 - Actions for keybinds and scripts, on the focused screen, one screen by name, or all of them.
 - Works with night light: the warmth and each screen's level go into one gamma table.

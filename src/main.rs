@@ -1,4 +1,4 @@
-//! Screen gamma: each screen's luminosity and gamma, set apart.
+//! Screen luminosity: each screen's luminosity and gamma, set apart.
 //!
 //! The plugin keeps the levels, in `$XDG_STATE_HOME/mochi/gamma.json`, and
 //! offers the control center card and the actions. Mochi's night light
@@ -329,7 +329,7 @@ impl Screens {
             })
             .collect();
         let problem = self.problem.clone().or_else(|| match nightlight {
-            None => Some("Screen gamma needs the nightlight module".to_owned()),
+            None => Some("Screen luminosity needs the nightlight module".to_owned()),
             Some(nightlight) => nightlight.problem.clone(),
         });
         json!({
@@ -389,7 +389,7 @@ impl Screens {
 fn problem(error: CallError) -> String {
     match error {
         CallError::NotEnabled(_) => {
-            "Screen gamma needs the nightlight module: add it to `modules`".to_owned()
+            "Screen luminosity needs the nightlight module: add it to `modules`".to_owned()
         }
         CallError::UnknownAction { .. } => NO_SCREEN_ACTION.to_owned(),
         error => format!("night light can't set a screen's level: {error}"),
