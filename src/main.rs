@@ -12,7 +12,8 @@
 //! screen's level again each time night light, or the plugin, starts.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mochi_sdk::{CallError, ModuleCommand, ModuleCtx, ModuleEvent, Value, json};
@@ -376,11 +377,7 @@ impl Screens {
         self.dirty = false;
         let path = state_file();
         let text = serde_json::to_string_pretty(&self.levels).unwrap_or_default();
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&path, text + "\n"));
-        if let Err(error) = written {
+        if let Err(error) = write_atomically(&path, &(text + "\n")) {
             eprintln!("cannot save the levels to {}: {error}", path.display());
         }
     }
@@ -422,6 +419,27 @@ fn relative(text: &str, current: f64) -> Option<f64> {
     };
     let delta: f64 = number.parse().ok().filter(|value: &f64| value.is_finite())?;
     Some(current + sign * delta)
+}
+
+/// Writes `text` to a file beside `path`, then renames it over `path`: a
+/// crash mid-write leaves the old file whole, never a truncated one.
+fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = PathBuf::from(temporary);
+    let written = (|| {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 fn state_file() -> PathBuf {
@@ -501,6 +519,17 @@ mod tests {
             problem(CallError::Failed("no such screen".into())),
             "night light can't set a screen's level: no such screen"
         );
+    }
+
+    #[test]
+    fn saving_replaces_the_file_whole() {
+        let dir = std::env::temp_dir().join(format!("gamma-save-{}", std::process::id()));
+        let path = dir.join("mochi/gamma.json");
+        write_atomically(&path, "{\"DP-2\": 1}\n").unwrap();
+        write_atomically(&path, "{}\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
+        assert!(!dir.join("mochi/gamma.json.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
