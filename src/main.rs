@@ -8,8 +8,8 @@
 //! restarts. So night light stays the only one that asks, and puts its
 //! warmth and each screen's level in one table.
 //!
-//! Night light forgets the levels when it stops: the plugin sends them all
-//! again each time night light starts.
+//! Night light forgets the levels when it stops: the plugin sends every
+//! screen's level again each time night light, or the plugin, starts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -174,10 +174,14 @@ impl Screens {
             return;
         }
         self.nightlight = now;
-        // Night light started, or got the gamma back: it has no levels.
+        // Night light started, got the gamma back, or this plugin started
+        // again. Every screen goes to it, normal ones too: a level set
+        // before the plugin crashed may still be in night light while the
+        // saved file says normal.
         if ready && !was_ready {
             self.problem = None;
-            let names: Vec<String> = self.levels.keys().cloned().collect();
+            let mut names = known(ctx);
+            names.extend(self.levels.keys().cloned());
             for name in names {
                 self.send(ctx, &name);
             }
