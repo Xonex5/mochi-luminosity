@@ -19,8 +19,10 @@ use std::time::Duration;
 use mochi_sdk::{CallError, ModuleCommand, ModuleCtx, ModuleEvent, Value, json};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
+use tokio::time::{Instant, sleep_until};
 
-/// How often changed levels are saved.
+/// How long after a change the levels are saved: a slider's drag writes
+/// the file at most once in that time.
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 /// The gamma a screen can take, as night light's `screen` does.
 const GAMMA_MIN: f64 = 0.5;
@@ -120,8 +122,9 @@ struct Screens {
     problem: Option<String>,
     /// Each call's result: a success clears `problem`, a failure sets it.
     results: mpsc::UnboundedSender<Result<(), String>>,
-    /// The levels changed since they were saved.
-    dirty: bool,
+    /// When to save the levels, which changed since they were saved; `None`
+    /// when there is nothing to save, so no timer runs.
+    save_at: Option<Instant>,
 }
 
 fn main() -> std::process::ExitCode {
@@ -137,13 +140,12 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
         nightlight: None,
         problem: None,
         results,
-        dirty: false,
+        save_at: None,
     };
     screens.publish(&ctx);
 
     let mut outputs = ctx.compositor_changes();
     let mut listed = screen_list(&ctx);
-    let mut save = tokio::time::interval(SAVE_EVERY);
     loop {
         tokio::select! {
             event = ctx.next_event() => match event {
@@ -163,7 +165,8 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
                     screens.publish(&ctx);
                 }
             }
-            _ = save.tick() => screens.save(),
+            () = sleep_until(screens.save_at.unwrap_or_else(Instant::now)),
+                if screens.save_at.is_some() => screens.save(),
         }
     }
     screens.save();
@@ -266,7 +269,7 @@ impl Screens {
                 self.levels.insert(name.clone(), level);
             }
         }
-        self.dirty = true;
+        self.save_at.get_or_insert_with(|| Instant::now() + SAVE_EVERY);
         for name in &names {
             self.send(ctx, name);
         }
@@ -371,10 +374,9 @@ impl Screens {
     }
 
     fn save(&mut self) {
-        if !self.dirty {
+        if self.save_at.take().is_none() {
             return;
         }
-        self.dirty = false;
         let path = state_file();
         let text = serde_json::to_string_pretty(&self.levels).unwrap_or_default();
         if let Err(error) = write_atomically(&path, &(text + "\n")) {
