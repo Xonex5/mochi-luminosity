@@ -26,6 +26,10 @@ const GAMMA_MIN: f64 = 0.5;
 const GAMMA_MAX: f64 = 5.0;
 /// Night light's `screen` takes no less luminosity than this, in percent.
 const LUMINOSITY_FLOOR: u32 = 5;
+/// The problem when night light has no `screen` action: no Mochi release
+/// has it yet.
+const NO_SCREEN_ACTION: &str =
+    "This Mochi's night light has no screen action: see the plugin's README";
 
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -279,12 +283,7 @@ impl Screens {
         let call = ctx.call("nightlight", "screen", &[name, &luminosity, &gamma]);
         let results = self.results.clone();
         tokio::spawn(async move {
-            let result = call.await.map_err(|error| match error {
-                CallError::NotEnabled(_) => {
-                    "Screen gamma needs the nightlight module: add it to `modules`".to_owned()
-                }
-                error => format!("night light can't set a screen's level: {error}"),
-            });
+            let result = call.await.map_err(problem);
             let _ = results.send(result);
         });
     }
@@ -387,6 +386,17 @@ impl Screens {
     }
 }
 
+/// What the card and `status` say when night light refused a level.
+fn problem(error: CallError) -> String {
+    match error {
+        CallError::NotEnabled(_) => {
+            "Screen gamma needs the nightlight module: add it to `modules`".to_owned()
+        }
+        CallError::UnknownAction { .. } => NO_SCREEN_ACTION.to_owned(),
+        error => format!("night light can't set a screen's level: {error}"),
+    }
+}
+
 /// The compositor's screens with their descriptions, leaving out Mochi's
 /// own virtual ones, which have no gamma.
 fn screen_list(ctx: &ModuleCtx) -> Vec<(String, String)> {
@@ -476,6 +486,20 @@ mod tests {
         assert_eq!(
             Level::default().args(),
             ["1.00".to_owned(), "1.00".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_mochi_without_the_screen_action_says_so() {
+        let missing = CallError::UnknownAction {
+            module: "nightlight".into(),
+            action: "screen".into(),
+        };
+        assert_eq!(problem(missing), NO_SCREEN_ACTION);
+        assert!(problem(CallError::NotEnabled("nightlight".into())).contains("`modules`"));
+        assert_eq!(
+            problem(CallError::Failed("no such screen".into())),
+            "night light can't set a screen's level: no such screen"
         );
     }
 

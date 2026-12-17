@@ -14,10 +14,12 @@ Created by [Xonex5](https://github.com/Xonex5).
 
 ## Requirements
 
-Mochi's night light applies the levels with its `screen` action, so you need:
+Mochi's night light applies the levels with its `screen` action. No Mochi release has that action yet, 0.4.8 included: it is on the `nightlight-screen-levels` branch of [Xonex5/mochi](https://github.com/Xonex5/mochi/tree/nightlight-screen-levels) and not merged upstream. So you need:
 
-- a Mochi built from the `nightlight-screen-levels` branch of [Xonex5/mochi](https://github.com/Xonex5/mochi/tree/nightlight-screen-levels), or later;
+- a Mochi built from that branch;
 - the `nightlight` module enabled.
+
+On a Mochi without the action, the card and `mochi ipc gamma status` say "This Mochi's night light has no screen action", and the levels stay saved but unapplied.
 
 The compositor gives each screen's gamma to one program. Turn off other gamma programs, like wlsunset, gammastep or hyprsunset. On Hyprland, a program refused a screen's gamma blocks that screen for every program until Hyprland restarts, so this plugin never asks for the gamma itself.
 
