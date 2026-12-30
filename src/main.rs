@@ -74,6 +74,13 @@ impl Level {
         *self == Self::default()
     }
 
+    /// Where the gamma sits on the card's slider, from 0 to 1. The slider is
+    /// logarithmic, so each step on it changes the gamma by the same ratio.
+    fn gamma_position(&self) -> f64 {
+        let position = (self.gamma / GAMMA_MIN).ln() / (GAMMA_MAX / GAMMA_MIN).ln();
+        (position * 10_000.0).round() / 10_000.0
+    }
+
     /// Night light's `screen` arguments after the output.
     fn args(&self) -> [String; 2] {
         [
@@ -232,6 +239,15 @@ impl Screens {
                     Ok(())
                 })
             }
+            // The card's gamma slider: a view's expressions have no
+            // logarithm, so the card sends where the slider is.
+            "gamma-position" => {
+                let position = command.args.float("position").unwrap_or_default();
+                self.change(ctx, command.args.str("screen"), |level, _, _| {
+                    level.gamma = gamma_at(position)?;
+                    Ok(())
+                })
+            }
             "up" | "down" => {
                 let sign: i64 = if action == "up" { 1 } else { -1 };
                 self.change(ctx, command.args.str("screen"), |level, min, step| {
@@ -256,25 +272,49 @@ impl Screens {
         &mut self,
         ctx: &ModuleCtx,
         target: Option<&str>,
-        mut change: impl FnMut(&mut Level, u32, u32) -> Result<(), String>,
+        change: impl FnMut(&mut Level, u32, u32) -> Result<(), String>,
     ) -> Result<(), String> {
-        let min = self.settings.min_luminosity.max(LUMINOSITY_FLOOR);
         let names = self.targets(ctx, target)?;
-        for name in &names {
-            let mut level = self.levels.get(name).copied().unwrap_or_default();
-            change(&mut level, min, self.settings.step)?;
-            if level.is_normal() {
-                self.levels.remove(name);
-            } else {
-                self.levels.insert(name.clone(), level);
-            }
+        let to_send = self.set(names, change)?;
+        if to_send.is_empty() {
+            return Ok(());
         }
-        self.save_at.get_or_insert_with(|| Instant::now() + SAVE_EVERY);
-        for name in &names {
+        self.save_at
+            .get_or_insert_with(|| Instant::now() + SAVE_EVERY);
+        for name in &to_send {
             self.send(ctx, name);
         }
         self.publish(ctx);
         Ok(())
+    }
+
+    /// Changes the levels of the screens in `names`, and says which ones to
+    /// send to night light: those that changed. A slider sends its place on
+    /// every pointer move, and many moves round to the level the screen
+    /// already has. While night light can't apply the levels, it's all of
+    /// them: picking the same level again is another try.
+    fn set(
+        &mut self,
+        names: Vec<String>,
+        mut change: impl FnMut(&mut Level, u32, u32) -> Result<(), String>,
+    ) -> Result<Vec<String>, String> {
+        let min = self.settings.min_luminosity.max(LUMINOSITY_FLOOR);
+        let retry = self.problem.is_some();
+        let mut to_send = Vec::new();
+        for name in names {
+            let before = self.levels.get(&name).copied().unwrap_or_default();
+            let mut level = before;
+            change(&mut level, min, self.settings.step)?;
+            if level.is_normal() {
+                self.levels.remove(&name);
+            } else {
+                self.levels.insert(name.clone(), level);
+            }
+            if level != before || retry {
+                to_send.push(name);
+            }
+        }
+        Ok(to_send)
     }
 
     /// Hands one screen's level to night light.
@@ -318,14 +358,7 @@ impl Screens {
             .map(|(name, label)| {
                 let level = self.levels.get(&name).copied().unwrap_or_default();
                 let refused = nightlight.is_some_and(|n| n.refused.contains(&name));
-                json!({
-                    "name": name,
-                    "label": label,
-                    "luminosity": level.luminosity,
-                    "gamma": level.gamma,
-                    "adjusted": !level.is_normal(),
-                    "refused": refused,
-                })
+                screen_state(&name, &label, level, refused)
             })
             .collect();
         let problem = self.problem.clone().or_else(|| match nightlight {
@@ -337,8 +370,7 @@ impl Screens {
             "problem": problem,
             "warmth": nightlight.and_then(|n| n.warmth),
             "min": self.settings.min_luminosity.max(LUMINOSITY_FLOOR),
-            "gamma_min": GAMMA_MIN,
-            "gamma_max": GAMMA_MAX,
+            "by_name": by_name(&screens),
             "screens": screens,
         })
     }
@@ -385,6 +417,42 @@ impl Screens {
     }
 }
 
+/// One screen, as the card reads it.
+fn screen_state(name: &str, label: &str, level: Level, refused: bool) -> Value {
+    json!({
+        "name": name,
+        "label": label,
+        "luminosity": level.luminosity,
+        "gamma": level.gamma,
+        "gamma_text": format!("{:.2}", level.gamma),
+        "gamma_position": level.gamma_position(),
+        "adjusted": !level.is_normal(),
+        "refused": refused,
+    })
+}
+
+/// The screens by name: the card finds the one picked there, since a view's
+/// expressions can't search a list.
+fn by_name(screens: &[Value]) -> Value {
+    screens
+        .iter()
+        .filter_map(|screen| Some((screen["name"].as_str()?.to_owned(), screen.clone())))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The gamma at a place on the card's slider, the reverse of
+/// [`Level::gamma_position`], to two decimals.
+fn gamma_at(position: f64) -> Result<f64, String> {
+    if !position.is_finite() {
+        return Err(format!(
+            "{position} isn't a place on the slider: give 0 to 1"
+        ));
+    }
+    let gamma = GAMMA_MIN * (GAMMA_MAX / GAMMA_MIN).powf(position.clamp(0.0, 1.0));
+    Ok((gamma * 100.0).round() / 100.0)
+}
+
 /// What the card and `status` say when night light refused a level.
 fn problem(error: CallError) -> String {
     match error {
@@ -419,7 +487,10 @@ fn relative(text: &str, current: f64) -> Option<f64> {
         b'-' => (-1.0, &text[1..]),
         _ => return text.parse::<f64>().ok().filter(|value| value.is_finite()),
     };
-    let delta: f64 = number.parse().ok().filter(|value: &f64| value.is_finite())?;
+    let delta: f64 = number
+        .parse()
+        .ok()
+        .filter(|value: &f64| value.is_finite())?;
     Some(current + sign * delta)
 }
 
@@ -507,6 +578,91 @@ mod tests {
             Level::default().args(),
             ["1.00".to_owned(), "1.00".to_owned()]
         );
+    }
+
+    #[test]
+    fn the_gamma_slider_is_logarithmic() {
+        let at = |gamma| {
+            Level {
+                luminosity: 100,
+                gamma,
+            }
+            .gamma_position()
+        };
+        assert_eq!(at(GAMMA_MIN), 0.0);
+        assert_eq!(at(GAMMA_MAX), 1.0);
+        // Doubling the gamma is the same distance everywhere.
+        assert!((at(1.0) - at(0.5) - (at(4.0) - at(2.0))).abs() < 0.001);
+        assert_eq!(gamma_at(0.0), Ok(0.5));
+        assert_eq!(gamma_at(1.0), Ok(5.0));
+        assert_eq!(gamma_at(1.7), Ok(5.0));
+        assert_eq!(gamma_at(-3.0), Ok(0.5));
+        assert!(gamma_at(f64::NAN).is_err());
+    }
+
+    #[test]
+    fn a_gamma_comes_back_from_its_place_on_the_slider() {
+        for hundredths in 50..=500 {
+            let gamma = f64::from(hundredths) / 100.0;
+            let level = Level {
+                luminosity: 100,
+                gamma,
+            };
+            assert_eq!(gamma_at(level.gamma_position()), Ok(gamma));
+        }
+    }
+
+    #[test]
+    fn the_card_finds_a_screen_by_name() {
+        let warm = Level {
+            luminosity: 80,
+            gamma: 1.2,
+        };
+        let screens = [
+            screen_state("DP-2", "Dell", warm, false),
+            screen_state("HDMI-A-1", "TV", Level::default(), true),
+        ];
+        let by_name = by_name(&screens);
+        assert_eq!(by_name["DP-2"]["gamma_text"], "1.20");
+        assert_eq!(by_name["DP-2"]["gamma_position"], 0.3802);
+        assert_eq!(by_name["DP-2"]["adjusted"], true);
+        assert_eq!(by_name["HDMI-A-1"]["gamma_text"], "1.00");
+        assert_eq!(by_name["HDMI-A-1"]["refused"], true);
+        assert!(by_name["eDP-1"].is_null());
+    }
+
+    #[test]
+    fn only_screens_that_changed_go_to_night_light() {
+        let (results, _answered) = mpsc::unbounded_channel();
+        let mut screens = Screens {
+            settings: Settings::default(),
+            levels: BTreeMap::new(),
+            nightlight: None,
+            problem: None,
+            results,
+            save_at: None,
+        };
+        let names = || vec!["DP-2".to_owned(), "HDMI-A-1".to_owned()];
+        let one = || vec!["DP-2".to_owned()];
+        let drag = |screens: &mut Screens, names, position| {
+            screens.set(names, |level, _, _| {
+                level.gamma = gamma_at(position)?;
+                Ok(())
+            })
+        };
+        assert_eq!(drag(&mut screens, one(), 0.5), Ok(one()));
+        assert_eq!(screens.levels["DP-2"].gamma, 1.58);
+        // The next pointer move rounds to the same gamma.
+        assert_eq!(drag(&mut screens, one(), 0.5001), Ok(vec![]));
+        assert_eq!(
+            drag(&mut screens, names(), 0.5),
+            Ok(vec!["HDMI-A-1".to_owned()])
+        );
+        assert!(drag(&mut screens, one(), f64::NAN).is_err());
+        assert_eq!(screens.levels["DP-2"].gamma, 1.58);
+        // Night light failed: the same place again is another try.
+        screens.problem = Some(NO_SCREEN_ACTION.to_owned());
+        assert_eq!(drag(&mut screens, names(), 0.5), Ok(names()));
     }
 
     #[test]

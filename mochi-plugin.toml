@@ -5,7 +5,7 @@
 [plugin]
 id = "gamma"
 name = "Screen luminosity"
-version = "0.1.0"
+version = "0.2.0"
 description = "Luminosity and gamma for each screen on its own"
 authors = ["Xonex5"]
 api = 1
@@ -31,6 +31,14 @@ name = "gamma"
 description = "Set a screen's gamma: 1.2, +0.1 or -0.1; 1 leaves it as it is"
 args = [
     { name = "value", description = "From 0.5 to 5, absolute or with + or -" },
+    { name = "screen", description = "An output like DP-2, focused (the default) or all", optional = true, source = "output" },
+]
+
+[[actions]]
+name = "gamma-position"
+description = "Set a screen's gamma by its place on the card's slider, which is logarithmic"
+args = [
+    { name = "position", kind = "float", description = "From 0, a gamma of 0.5, to 1, a gamma of 5" },
     { name = "screen", description = "An output like DP-2, focused (the default) or all", optional = true, source = "output" },
 ]
 

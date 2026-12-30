@@ -1,0 +1,117 @@
+{
+  "local": {"picked": ""},
+  "hidden": "=!payload.available || len(payload.screens) == 0",
+  "root": {
+    "type": "column",
+    "for": "=[payload.by_name[local.picked] ?? payload.screens[0]]",
+    "as": "screen",
+    "key": "card",
+    "gap": "small",
+    "align": "stretch",
+    "children": [
+      {
+        "type": "row",
+        "if": "=len(payload.screens) > 1",
+        "height": 32,
+        "padding": "tiny",
+        "radius": "full",
+        "background": "raised",
+        "align": "stretch",
+        "children": [
+          {
+            "type": "row",
+            "for": "=payload.screens",
+            "key": "=item.name",
+            "grow": true,
+            "justify": "center",
+            "radius": "full",
+            "background": "=item.name == screen.name ? 'foreground' : 'transparent'",
+            "on-click": {"set": "picked", "value": "=item.name"},
+            "children": [
+              {
+                "type": "text",
+                "text": "=item.name",
+                "weight": "title",
+                "color": "=item.name == screen.name ? 'background' : 'foreground'"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "if": "=screen.refused || payload.problem",
+        "text": "=screen.refused ? \"The compositor refuses this screen's gamma: restart Hyprland\" : payload.problem",
+        "size": "caption",
+        "color": "muted",
+        "wrap": true
+      },
+      {
+        "type": "row",
+        "gap": "small",
+        "children": [
+          {
+            "type": "icon-button",
+            "icon": "light_mode",
+            "on-click": {"command": ["gamma", "luminosity", "100", "=screen.name"]}
+          },
+          {
+            "type": "slider",
+            "for": "=[screen.name]",
+            "key": "=item",
+            "grow": true,
+            "value": "=(screen.luminosity - payload.min) / max(1, 100 - payload.min)",
+            "on-change": {"command": ["gamma", "luminosity", "=round(payload.min + value * (100 - payload.min))", "=screen.name"]}
+          },
+          {
+            "type": "row",
+            "width": 32,
+            "justify": "end",
+            "children": [
+              {
+                "type": "rolling-text",
+                "text": "=format('{}%', screen.luminosity)",
+                "size": "caption",
+                "weight": "label",
+                "color": "muted"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "gap": "small",
+        "children": [
+          {
+            "type": "icon-button",
+            "icon": "contrast",
+            "on-click": {"command": ["gamma", "gamma", "1", "=screen.name"]}
+          },
+          {
+            "type": "slider",
+            "for": "=[screen.name]",
+            "key": "=item",
+            "grow": true,
+            "value": "=screen.gamma_position",
+            "on-change": {"command": ["gamma", "gamma-position", "=value", "=screen.name"]}
+          },
+          {
+            "type": "row",
+            "width": 32,
+            "justify": "end",
+            "children": [
+              {
+                "type": "rolling-text",
+                "text": "=screen.gamma_text",
+                "size": "caption",
+                "weight": "label",
+                "color": "muted"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
