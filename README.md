@@ -14,10 +14,22 @@ Created by [Xonex5](https://github.com/Xonex5).
 
 ## Requirements
 
-Mochi's night light applies the levels with its `screen` action. No Mochi release has that action yet, 0.5.0 included: it is on the `nightlight-screen-levels-0.5.0` branch of [Xonex5/mochi](https://github.com/Xonex5/mochi/tree/nightlight-screen-levels-0.5.0) and not merged upstream. So you need:
+Mochi's night light applies the levels with its `screen` action. No Mochi release has that action yet, 0.5.0 included: it is one commit, on the `nightlight-screen-levels` branch of [Xonex5/mochi](https://github.com/Xonex5/mochi/tree/nightlight-screen-levels), which is built on 0.4.8 and not merged upstream. So you need:
 
-- a Mochi built from that branch;
+- a Mochi built with that commit;
 - the `nightlight` module enabled.
+
+The commit applies to 0.5.0 as it is. To build `mochid` with it:
+
+```sh
+git clone --branch v0.5.0 https://github.com/DavidutzDev/mochi
+cd mochi
+git fetch https://github.com/Xonex5/mochi nightlight-screen-levels
+git cherry-pick --no-commit FETCH_HEAD
+cargo build --release --locked --no-default-features -p mochid
+```
+
+Then put `target/release/mochid` in place of the installed one and restart it. A Mochi update brings the official one back.
 
 The plugin itself needs Mochi 0.5.0 or newer. The last version for Mochi 0.4.8 is commit `f4389b7`.
 
